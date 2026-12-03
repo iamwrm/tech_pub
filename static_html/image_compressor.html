@@ -110,6 +110,64 @@ body.has-images #empty { display: none; }
 .thumb .x { border: 0; padding: 0 4px; color: var(--faint); font-size: 14px; line-height: 1; }
 .thumb .x:hover { color: var(--fg); background: none; }
 #strip .add { flex: none; }
+#strip .pdf-btn { flex: none; margin-left: auto; }
+
+/* pdf modal */
+#pdfModal {
+  position: fixed; inset: 0; z-index: 55; display: none; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: blur(2px); padding: 16px;
+}
+#pdfModal.open { display: flex; }
+.modal-card {
+  width: min(520px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); overflow: hidden;
+}
+.modal-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 16px; border-bottom: 1px solid var(--line);
+}
+.modal-head h2 { font-size: 14px; font-weight: 600; }
+.modal-head .x { border: 0; padding: 2px 6px; font-size: 16px; line-height: 1; color: var(--muted); }
+.modal-head .x:hover { color: var(--fg); background: none; }
+.modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.pdf-opts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.pdf-opt { display: flex; flex-direction: column; gap: 4px; }
+.pdf-opt.full { grid-column: 1 / -1; }
+.pdf-opt label { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
+.pdf-opt input[type=text] {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; width: 100%;
+}
+.pdf-opt input[type=range] { width: 100%; accent-color: var(--fg); }
+.pdf-opt select { width: 100%; padding: 4px 6px; }
+.pdf-opt.disabled { opacity: .45; pointer-events: none; }
+.pdf-pages-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint);
+}
+.pdf-pages { display: flex; flex-direction: column; gap: 4px; }
+.pdf-item {
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); cursor: grab;
+}
+.pdf-item.dragging { opacity: .4; }
+.pdf-item.over { border-color: var(--fg); }
+.pdf-item.off { opacity: .45; }
+.pdf-item input[type=checkbox] { accent-color: var(--fg); flex: none; }
+.pdf-item .pg { width: 20px; text-align: center; color: var(--faint); font-size: 11px; flex: none; }
+.pdf-item img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; background: var(--checker); flex: none; }
+.pdf-item .meta-i { min-width: 0; flex: 1; }
+.pdf-item .nm { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pdf-item .dm { font-size: 11px; color: var(--muted); }
+.pdf-item .mv { display: flex; gap: 2px; flex: none; }
+.pdf-item .mv button { padding: 1px 6px; font-size: 11px; color: var(--muted); }
+.pdf-item .mv button:disabled { opacity: .3; cursor: default; }
+.modal-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel);
+}
+.modal-foot .note { font-size: 11px; color: var(--muted); }
+.modal-foot .acts { display: flex; gap: 8px; margin-left: auto; }
 
 .split { flex: 1; display: grid; grid-template-columns: 380px 1fr; min-height: 0; }
 .list {
@@ -250,7 +308,7 @@ body.has-images #empty { display: none; }
   <div class="drop" id="drop">
     <div class="big">Drop, paste or choose images</div>
     <div class="sub"><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>V</kbd> anywhere · drag &amp; drop · click to browse</div>
-    <div class="tips">Encodes WebP, JPEG and palette PNG at several levels so you can pick the smallest that still reads well.<br>Screenshots of text &amp; diagrams usually do best as PNG 64–256 colors or WebP ≥ 80.</div>
+    <div class="tips">Encodes WebP, JPEG and palette PNG at several levels so you can pick the smallest that still reads well, or combine multiple images into a single PDF.<br>Screenshots of text &amp; diagrams usually do best as PNG 64–256 colors or WebP ≥ 80.</div>
   </div>
 </div>
 
@@ -295,6 +353,63 @@ body.has-images #empty { display: none; }
         <span><kbd>C</kbd> copy</span>
         <span><kbd>D</kbd> download</span>
         <span><kbd>[</kbd><kbd>]</kbd> prev / next image</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="pdfModal" role="dialog" aria-modal="true" aria-labelledby="pdfTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="pdfTitle">Combine images into PDF</h2>
+      <button class="x" id="pdfClose" title="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="pdf-opts">
+        <div class="pdf-opt">
+          <label for="pdfSize">Page size</label>
+          <select id="pdfSize">
+            <option value="fit">Fit to image</option>
+            <option value="a4">A4</option>
+            <option value="letter">Letter</option>
+          </select>
+        </div>
+        <div class="pdf-opt" id="pdfOrientWrap">
+          <label for="pdfOrient">Orientation</label>
+          <select id="pdfOrient">
+            <option value="auto">Auto (per image)</option>
+            <option value="portrait">Portrait</option>
+            <option value="landscape">Landscape</option>
+          </select>
+        </div>
+        <div class="pdf-opt" id="pdfMarginWrap">
+          <label for="pdfMargin">Margin</label>
+          <select id="pdfMargin">
+            <option value="0">None</option>
+            <option value="20">Small</option>
+            <option value="40">Normal</option>
+          </select>
+        </div>
+        <div class="pdf-opt">
+          <label for="pdfQual"><span>JPEG quality</span><span class="num" id="pdfQualT">80</span></label>
+          <input type="range" id="pdfQual" min="10" max="100" value="80">
+        </div>
+        <div class="pdf-opt full">
+          <label for="pdfName">Filename</label>
+          <input type="text" id="pdfName" value="combined.pdf" spellcheck="false">
+        </div>
+      </div>
+      <div class="pdf-pages-head">
+        <span id="pdfPageCount">Pages</span>
+        <span>drag or use ↑↓ to reorder</span>
+      </div>
+      <div class="pdf-pages" id="pdfPages"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="note num" id="pdfNote"></span>
+      <div class="acts">
+        <button id="pdfCancel">Cancel</button>
+        <button id="pdfExport" class="primary">Download PDF</button>
       </div>
     </div>
   </div>
@@ -611,7 +726,7 @@ function renderStrip() {
       <img src="${img.orig}" alt="">
       <div class="t"><div class="n">${esc(img.name)}</div><div class="s num">${sub}</div></div>
       <button class="x" data-rm="${i}" title="Remove">×</button></div>`;
-  }).join('') + `<button class="ghost add" id="stripAdd">+ Add</button>`;
+  }).join('') + `<button class="ghost add" id="stripAdd">+ Add</button><button class="pdf-btn" id="pdfBtn" title="Combine images into 1 PDF">Combine PDF${state.images.length > 1 ? ` (${state.images.length})` : ''}</button>`;
 }
 
 function rowHtml(img, v, key, best) {
@@ -792,6 +907,195 @@ function saveAs(blob, name) {
   toast('Saved ' + name);
 }
 
+/* ---------- combine to PDF (pure JS PDF 1.4 writer) ---------- */
+function buildPdf(pages, opts) {
+  const enc = new TextEncoder();
+  const parts = [];
+  let offset = 0;
+  const pushStr = (s) => { const b = enc.encode(s); parts.push(b); offset += b.length; };
+  const pushBytes = (b) => { parts.push(b); offset += b.length; };
+  const f = (n) => +n.toFixed(2);
+
+  pushStr('%PDF-1.4\n');
+  pushBytes(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+
+  const totalObjs = 2 + pages.length * 3;
+  const offsets = new Array(totalObjs + 1);
+  const startObj = (id) => { offsets[id] = offset; pushStr(`${id} 0 obj\n`); };
+
+  startObj(1);
+  pushStr('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+  const kids = pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ');
+  startObj(2);
+  pushStr(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>\nendobj\n`);
+
+  const SIZES = { a4: [595.28, 841.89], letter: [612, 792] };
+
+  pages.forEach((p, i) => {
+    const pageObj = 3 + i * 3, contentObj = pageObj + 1, imgObj = pageObj + 2;
+    let pw, ph, dx, dy, dw, dh;
+    if (opts.pageSize === 'fit') {
+      pw = p.w * 0.75; ph = p.h * 0.75;
+      const mx = Math.max(pw, ph);
+      if (mx > 14400) { const s = 14400 / mx; pw *= s; ph *= s; }
+      dw = pw; dh = ph; dx = 0; dy = 0;
+    } else {
+      const base = SIZES[opts.pageSize] || SIZES.a4;
+      const land = opts.orient === 'landscape' || (opts.orient === 'auto' && p.w > p.h);
+      pw = land ? base[1] : base[0];
+      ph = land ? base[0] : base[1];
+      const m = opts.margin || 0;
+      const s = Math.min(Math.max(1, pw - m * 2) / p.w, Math.max(1, ph - m * 2) / p.h);
+      dw = p.w * s; dh = p.h * s;
+      dx = (pw - dw) / 2; dy = (ph - dh) / 2;
+    }
+
+    startObj(pageObj);
+    pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(pw)} ${f(ph)}] /Resources << /XObject << /Im0 ${imgObj} 0 R >> >> /Contents ${contentObj} 0 R >>\nendobj\n`);
+
+    const content = `q\n${f(dw)} 0 0 ${f(dh)} ${f(dx)} ${f(dy)} cm\n/Im0 Do\nQ\n`;
+    const cBytes = enc.encode(content);
+    startObj(contentObj);
+    pushStr(`<< /Length ${cBytes.length} >>\nstream\n`);
+    pushBytes(cBytes);
+    pushStr('endstream\nendobj\n');
+
+    startObj(imgObj);
+    pushStr(`<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.bytes.length} >>\nstream\n`);
+    pushBytes(p.bytes);
+    pushStr('\nendstream\nendobj\n');
+  });
+
+  const xrefOffset = offset;
+  pushStr(`xref\n0 ${totalObjs + 1}\n0000000000 65535 f \n`);
+  for (let id = 1; id <= totalObjs; id++) {
+    pushStr(String(offsets[id]).padStart(10, '0') + ' 00000 n \n');
+  }
+  pushStr(`trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+const pdfState = { order: [], excluded: new Set(), customQual: false, busy: false };
+
+function syncPdfOrder() {
+  const byId = new Map(state.images.map((im) => [im.id, im]));
+  pdfState.order = pdfState.order.filter((id) => byId.has(id));
+  for (const im of state.images) if (!pdfState.order.includes(im.id)) pdfState.order.push(im.id);
+  for (const id of [...pdfState.excluded]) if (!byId.has(id)) pdfState.excluded.delete(id);
+}
+
+function pdfOutputDims(img) {
+  const sc = scaleVal(), maxw = +$('#maxw').value;
+  let w = Math.max(1, Math.round(img.w * sc)), h = Math.max(1, Math.round(img.h * sc));
+  if (maxw && w > maxw) { h = Math.round(h * maxw / w); w = maxw; }
+  return { w, h };
+}
+
+function renderPdfModal() {
+  syncPdfOrder();
+  const fit = $('#pdfSize').value === 'fit';
+  $('#pdfOrientWrap').classList.toggle('disabled', fit);
+  $('#pdfMarginWrap').classList.toggle('disabled', fit);
+
+  const byId = new Map(state.images.map((im) => [im.id, im]));
+  let includedCount = 0;
+  let pageNum = 0;
+  $('#pdfPages').innerHTML = pdfState.order.map((id, idx) => {
+    const img = byId.get(id);
+    const on = !pdfState.excluded.has(id);
+    if (on) { includedCount++; pageNum++; }
+    const d = pdfOutputDims(img);
+    const dimText = (d.w !== img.w || d.h !== img.h) ? `${img.w}×${img.h} → ${d.w}×${d.h}` : `${img.w}×${img.h}`;
+    return `<div class="pdf-item${on ? '' : ' off'}" draggable="true" data-id="${id}" data-idx="${idx}">
+      <input type="checkbox" data-pdf-tog="${id}" ${on ? 'checked' : ''} title="Include page">
+      <span class="pg num">${on ? pageNum : '—'}</span>
+      <img src="${img.orig}" alt="">
+      <div class="meta-i"><div class="nm">${esc(img.name)}</div><div class="dm num">${dimText}</div></div>
+      <div class="mv">
+        <button data-pdf-mv="-1" data-idx="${idx}" title="Move up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+        <button data-pdf-mv="1" data-idx="${idx}" title="Move down" ${idx === pdfState.order.length - 1 ? 'disabled' : ''}>↓</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  $('#pdfPageCount').textContent = `${includedCount} of ${pdfState.order.length} page${pdfState.order.length === 1 ? '' : 's'}`;
+  const notes = [];
+  if (+$('#scale').value !== 100) notes.push(`scale ${$('#scale').value}%`);
+  if (+$('#maxw').value) notes.push(`max ${$('#maxw').value}w`);
+  if ($('#gray').checked) notes.push('grayscale');
+  $('#pdfNote').textContent = notes.length ? 'Applies: ' + notes.join(' · ') : 'Original dimensions';
+  $('#pdfExport').disabled = pdfState.busy || includedCount === 0;
+}
+
+function openPdfModal() {
+  if (!state.images.length) return;
+  if (!pdfState.customQual) {
+    const v = currentVariant();
+    const q = v && v.q ? Math.max(10, Math.min(100, v.q)) : 80;
+    $('#pdfQual').value = q;
+    $('#pdfQualT').textContent = q;
+  }
+  renderPdfModal();
+  $('#pdfModal').classList.add('open');
+}
+function closePdfModal() {
+  if (pdfState.busy) return;
+  $('#pdfModal').classList.remove('open');
+}
+
+async function exportPdf() {
+  if (pdfState.busy) return;
+  syncPdfOrder();
+  const byId = new Map(state.images.map((im) => [im.id, im]));
+  const list = pdfState.order.filter((id) => !pdfState.excluded.has(id)).map((id) => byId.get(id)).filter(Boolean);
+  if (!list.length) return;
+
+  pdfState.busy = true;
+  const btn = $('#pdfExport');
+  btn.disabled = true;
+  const q = +$('#pdfQual').value;
+  const sk = settingsKey();
+  const pages = [];
+
+  try {
+    for (let i = 0; i < list.length; i++) {
+      btn.textContent = `Building ${i + 1}/${list.length}…`;
+      await nextFrame();
+      const img = list[i];
+      const src = prepareSource(img);
+      // reuse an already-encoded JPEG blob at the same quality if available
+      let blob = null;
+      if (img.src && img.src.key === sk) {
+        for (const r of Object.values(img.res)) {
+          if (r && r.status === 'done' && r.sig === 'jpeg' + q && r.blob) { blob = r.blob; break; }
+        }
+      }
+      if (!blob) blob = await toBlob(src.jcanvas, 'image/jpeg', q / 100);
+      if (!blob) throw new Error(`Failed to encode ${img.name}`);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      pages.push({ w: src.w, h: src.h, bytes });
+    }
+    const pdfBlob = buildPdf(pages, {
+      pageSize: $('#pdfSize').value,
+      orient: $('#pdfOrient').value,
+      margin: +$('#pdfMargin').value,
+    });
+    let name = ($('#pdfName').value || '').trim() || 'combined.pdf';
+    if (!/\.pdf$/i.test(name)) name += '.pdf';
+    saveAs(pdfBlob, name);
+    toast(`Saved ${name} (${fmtBytes(pdfBlob.size)})`);
+    pdfState.busy = false;
+    closePdfModal();
+  } catch (err) {
+    toast('PDF error: ' + (err.message || err));
+  } finally {
+    pdfState.busy = false;
+    btn.textContent = 'Download PDF';
+    btn.disabled = false;
+  }
+}
+
 /* ---------- events ---------- */
 const fileInput = $('#file');
 $('#addBtn').onclick = () => fileInput.click();
@@ -802,8 +1106,73 @@ $('#strip').addEventListener('click', (e) => {
   const rm = e.target.closest('[data-rm]');
   if (rm) { e.stopPropagation(); removeImage(+rm.dataset.rm); return; }
   if (e.target.closest('#stripAdd')) { fileInput.click(); return; }
+  if (e.target.closest('#pdfBtn')) { openPdfModal(); return; }
   const t = e.target.closest('.thumb'); if (t) select(+t.dataset.i);
 });
+
+/* pdf modal events */
+$('#pdfClose').onclick = closePdfModal;
+$('#pdfCancel').onclick = closePdfModal;
+$('#pdfExport').onclick = exportPdf;
+$('#pdfModal').addEventListener('click', (e) => { if (e.target === $('#pdfModal')) closePdfModal(); });
+$('#pdfSize').onchange = renderPdfModal;
+$('#pdfQual').addEventListener('input', (e) => {
+  pdfState.customQual = true;
+  $('#pdfQualT').textContent = e.target.value;
+});
+$('#pdfPages').addEventListener('click', (e) => {
+  const mv = e.target.closest('[data-pdf-mv]');
+  if (mv) {
+    const idx = +mv.dataset.idx, dir = +mv.dataset.pdfMv, to = idx + dir;
+    if (to >= 0 && to < pdfState.order.length) {
+      const [id] = pdfState.order.splice(idx, 1);
+      pdfState.order.splice(to, 0, id);
+      renderPdfModal();
+    }
+  }
+});
+$('#pdfPages').addEventListener('change', (e) => {
+  const tog = e.target.closest('[data-pdf-tog]');
+  if (!tog) return;
+  const id = +tog.dataset.pdfTog;
+  if (tog.checked) pdfState.excluded.delete(id); else pdfState.excluded.add(id);
+  renderPdfModal();
+});
+(() => {
+  const box = $('#pdfPages');
+  let dragIdx = -1;
+  box.addEventListener('dragstart', (e) => {
+    const it = e.target.closest('.pdf-item'); if (!it) return;
+    dragIdx = +it.dataset.idx;
+    it.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  box.addEventListener('dragover', (e) => {
+    if (dragIdx < 0) return;
+    e.preventDefault();
+    const it = e.target.closest('.pdf-item');
+    box.querySelectorAll('.pdf-item.over').forEach((el) => el.classList.remove('over'));
+    if (it && +it.dataset.idx !== dragIdx) it.classList.add('over');
+  });
+  box.addEventListener('drop', (e) => {
+    if (dragIdx < 0) return;
+    e.preventDefault();
+    const it = e.target.closest('.pdf-item');
+    if (it) {
+      const to = +it.dataset.idx;
+      if (to !== dragIdx) {
+        const [id] = pdfState.order.splice(dragIdx, 1);
+        pdfState.order.splice(to, 0, id);
+        renderPdfModal();
+      }
+    }
+    dragIdx = -1;
+  });
+  box.addEventListener('dragend', () => {
+    dragIdx = -1;
+    box.querySelectorAll('.pdf-item.dragging, .pdf-item.over').forEach((el) => el.classList.remove('dragging', 'over'));
+  });
+})();
 
 $('#list').addEventListener('click', (e) => {
   const cp = e.target.closest('[data-cp]');
@@ -1001,7 +1370,12 @@ $('#dlBtn').onclick = () => download(state.sel);
 $('#cpBtn').onclick = () => copy(state.sel);
 
 document.addEventListener('keydown', (e) => {
+  if ($('#pdfModal').classList.contains('open')) {
+    if (e.key === 'Escape') { e.preventDefault(); closePdfModal(); }
+    return;
+  }
   if (!state.images.length || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.matches('input[type=text], textarea')) return;
   if (e.target.matches('input[type=range], select')) {
     if (e.key !== ' ') return;
   }
