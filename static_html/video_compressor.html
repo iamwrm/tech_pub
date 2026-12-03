@@ -96,7 +96,8 @@ body.has-video #empty { display: none; }
 .meta { padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .meta .name { font-weight: 500; word-break: break-all; }
 .meta .info { color: var(--muted); margin-top: 2px; }
-.meta .eng { color: var(--faint); font-size: 11px; margin-top: 4px; }
+.meta .eng { color: var(--faint); font-size: 11px; margin-top: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.meta .eng button { font-size: 11px; padding: 1px 6px; color: var(--muted); }
 
 .group { padding: 10px 16px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); }
 .row {
@@ -241,10 +242,15 @@ body.has-video #empty { display: none; }
         <div class="head">
           <span class="muted">Custom</span>
           <div class="seg" id="ccodec"></div>
+          <div class="seg" id="cmode" style="margin-left:auto">
+            <button data-m="quality" class="on">Quality</button>
+            <button data-m="size">Target MB</button>
+            <button data-m="bitrate">Bitrate</button>
+          </div>
         </div>
         <div class="slider">
-          <span class="muted" style="width:44px">Bitrate</span>
-          <input type="range" id="cval" min="0" max="1000" value="500">
+          <span class="muted" id="cvalLbl" style="width:46px">Quality</span>
+          <input type="range" id="cval" min="0" max="100" value="55">
           <span class="num" id="cvalT" style="width:74px;text-align:right"></span>
         </div>
         <div id="customRow"></div>
@@ -306,23 +312,42 @@ const FF_WORKER = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/esm/
 const FF_CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core';
 
 const $ = (s) => document.querySelector(s);
-// bpp: H.264 bits per pixel per frame (WebCodecs; 1080p30 medium ≈ 3.7 Mbps) · crf: ffmpeg.wasm fallback
-// aq: re-encode audio at a low bitrate · cap: extra resolution cap on the short side
+// q: perceptual quality 0..1 (quantizer/CRF when supported, else smart VBR fallback)
+// baseBps: 1080p30 H.264 fallback bitrate · srcCap: max fraction of scaled source bitrate
+// crf: libx264 CRF for ffmpeg.wasm · abps: target audio bitrate · cap: short-side px cap · maxFps: fps cap · kf: keyframe interval (s)
 const PRESETS = [
-  { k: 'high',   name: 'High',   bpp: 0.10,  crf: 23 },
-  { k: 'medium', name: 'Medium', bpp: 0.06,  crf: 27, rec: true },
-  { k: 'small',  name: 'Small',  bpp: 0.035, crf: 31, aq: 'low' },
-  { k: 'tiny',   name: 'Tiny',   bpp: 0.03,  crf: 35, aq: 'low', cap: 480 },
+  { k: 'high',   name: 'High',   q: 0.68, baseBps: 3.8e6, srcCap: 0.85, crf: 22, abps: 128e3, kf: 5 },
+  { k: 'medium', name: 'Medium', q: 0.48, baseBps: 2.0e6, srcCap: 0.58, crf: 26, abps: 128e3, kf: 6, rec: true },
+  { k: 'small',  name: 'Small',  q: 0.30, baseBps: 1.1e6, srcCap: 0.38, crf: 30, abps: 96e3,  cap: 720, maxFps: 30, kf: 8 },
+  { k: 'tiny',   name: 'Tiny',   q: 0.16, baseBps: 550e3, srcCap: 0.24, crf: 34, abps: 64e3,  cap: 480, maxFps: 24, kf: 8 },
+];
+const MODERN_PRESETS = [
+  { k: 'hevc', name: 'HEVC', codec: 'hevc', q: 0.50, baseBps: 2.0e6, srcCap: 0.55, abps: 128e3, kf: 6 },
+  { k: 'av1',  name: 'AV1',  codec: 'av1',  q: 0.48, baseBps: 2.0e6, srcCap: 0.50, abps: 128e3, kf: 8 },
+  { k: 'vp9',  name: 'VP9',  codec: 'vp9',  q: 0.48, baseBps: 2.0e6, srcCap: 0.52, abps: 96e3,  kf: 8 },
 ];
 const CODEC_NAME = { avc: 'H.264', hevc: 'HEVC', vp9: 'VP9', av1: 'AV1' };
 const CODEC_ORDER = ['avc', 'hevc', 'vp9', 'av1'];
+const CODEC_EFF = { avc: 1.0, hevc: 0.65, vp9: 0.62, av1: 0.48 };
+const CHROME_VER = +(navigator.userAgent.match(/Chrom(?:e|ium)\/(\d+)/)?.[1] || Infinity);
+const Q_RANGE = {
+  avc:  { worst: 42, best: 18 },
+  hevc: { worst: 42, best: 18 },
+  vp9:  CHROME_VER < 145 ? { worst: 54, best: 22 } : { worst: 216, best: 88 },
+  av1:  { worst: 216, best: 88 },
+};
+const quantizerOf = (codec, q) => {
+  const r = Q_RANGE[codec];
+  return r ? Math.round(r.worst + (r.best - r.worst) * Math.max(0, Math.min(1, q))) : null;
+};
+const crfOf = (q) => Math.round(38 - Math.max(0, Math.min(1, q)) * 22);
 // kbps slider is log-scaled: 0..1000 -> 100 kbps .. 20 Mbps
 const kbpsOf = (t) => Math.round(100 * Math.pow(200, t / 1000) / 10) * 10;
-const tOfKbps = (k) => Math.round(1000 * Math.log(k / 100) / Math.log(200));
+const tOfKbps = (k) => Math.round(1000 * Math.log(Math.max(100, Math.min(20000, k)) / 100) / Math.log(200));
 
 const state = {
-  file: null, info: null, input: null, engine: 'webcodecs', codecs: [],
-  sel: 'medium', custom: { codec: 'avc', kbps: 1500 },
+  file: null, info: null, input: null, engine: 'webcodecs', webcodecsOk: false, codecs: [],
+  sel: 'medium', custom: { codec: 'avc', mode: 'quality', q: 55, kbps: 1500, targetMB: 8 },
   trim: { a: 0, b: 0 },
   res: {},  // key -> { blob, url, skey, trimA, ms }
   est: {},  // key -> { skey, bytes } | { skey, run: true } | { skey, err }
@@ -359,10 +384,26 @@ function toast(msg, ms = 2200) {
 const ICON_DL = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13h10"/></svg>';
 
 /* ---------- variants ---------- */
+function modernPresets() {
+  if (state.engine !== 'webcodecs') return [];
+  return MODERN_PRESETS.filter((p) => state.codecs.includes(p.codec));
+}
+function allKeys() {
+  return ['orig', ...PRESETS.map((p) => p.k), ...modernPresets().map((p) => p.k), 'custom'];
+}
 function variant(key) {
-  if (key === 'custom') return { k: 'custom', name: 'Custom', codec: state.custom.codec, kbps: state.custom.kbps };
+  if (key === 'custom') {
+    const c = state.custom;
+    return {
+      k: 'custom', name: 'Custom', codec: state.engine === 'ffmpeg' ? 'avc' : c.codec,
+      mode: c.mode, q: c.q / 100, crf: crfOf(c.q / 100), kbps: c.kbps, targetMB: c.targetMB,
+      abps: c.mode === 'size' ? 96e3 : 128e3, kf: 6,
+    };
+  }
+  const mp = MODERN_PRESETS.find((v) => v.k === key);
+  if (mp) return { ...mp, mode: 'quality' };
   const p = PRESETS.find((v) => v.k === key);
-  return p && { ...p, codec: state.engine === 'ffmpeg' ? 'avc' : (state.codecs.includes('avc') ? 'avc' : state.codecs[0]) };
+  return p && { ...p, mode: 'quality', codec: state.engine === 'ffmpeg' ? 'avc' : (state.codecs.includes('avc') ? 'avc' : state.codecs[0]) };
 }
 // output size: scale, then the "Max" cap and the preset cap, applied to the short side
 function outDims(v) {
@@ -374,24 +415,54 @@ function outDims(v) {
   f = Math.min(f, 1);
   return { w: even(w * f), h: even(h * f) };
 }
-function outFps() {
-  const want = +$('#fps').value, src = state.info.fps;
+function outFps(v) {
+  const userWant = +$('#fps').value, src = state.info.fps;
+  const want = userWant || (v && v.maxFps) || 0;
   return want && (!src || want < src - 0.5) ? want : 0;
 }
-// fixed bitrate per preset, from pixels per second; capped at the source's own bitrate
+function audioTargetBps(v) {
+  const cont = container(v.codec);
+  let abps = v.abps || 128e3;
+  if (v.mode === 'size') {
+    const totalBps = (v.targetMB * 1048576 * 8) / Math.max(0.2, trimLen());
+    if (totalBps < 600e3) abps = 64e3;
+  }
+  if (state.engine === 'webcodecs' && cont === 'mp4') return Math.max(96e3, abps);
+  if (cont === 'webm') return Math.min(96e3, Math.max(48e3, abps));
+  return abps;
+}
+// smart bitrate: non-linear in pixels & fps, codec-efficiency adjusted, and bounded per-preset relative to source
 function targetBps(v) {
-  if (v.kbps) return v.kbps * 1000;
-  const d = outDims(v), fps = outFps() || state.info.fps || 30;
-  let bps = d.w * d.h * Math.min(fps, 60) * v.bpp;
-  if (isFinite(state.info.vbps) && state.info.vbps > 0) bps = Math.min(bps, state.info.vbps * 0.9);
+  if (v.mode === 'bitrate') return v.kbps * 1000;
+  if (v.mode === 'size') {
+    const L = Math.max(0.2, trimLen());
+    const aBps = $('#mute').checked || !state.info.acodec ? 0 : audioTargetBps(v);
+    const vBps = Math.floor((v.targetMB * 1048576 * 8 * 0.95) / L - aBps);
+    return Math.max(80e3, Math.round(vBps / 1e3) * 1e3);
+  }
+  const I = state.info, d = outDims(v);
+  const srcFps = I.fps || 30, fps = outFps(v) || srcFps;
+  const pixFactor = Math.pow((d.w * d.h) / (1920 * 1080), 0.78);
+  const fpsFactor = Math.pow(Math.min(fps, 60) / 30, 0.55);
+  const eff = CODEC_EFF[v.codec] || 1;
+  const base1080 = v.baseBps != null ? v.baseBps : 3.0e6 * 0.22 * Math.exp(2.7 * v.q);
+  let bps = base1080 * pixFactor * fpsFactor * eff;
+  if (isFinite(I.vbps) && I.vbps > 0 && v.srcCap) {
+    const srcRatio = Math.pow((d.w * d.h) / (I.w * I.h), 0.78) * Math.pow(Math.min(fps, 60) / Math.min(srcFps, 60), 0.55);
+    const srcEff = CODEC_EFF[I.vcodec] || 1;
+    bps = Math.min(bps, I.vbps * srcRatio * (eff / srcEff) * v.srcCap);
+  }
   return Math.max(100e3, Math.round(bps / 1e4) * 1e4);
 }
 const container = (codec) => codec === 'vp9' ? 'webm' : 'mp4';
 const settingsKey = () => [$('#scale').value, $('#maxp').value, $('#fps').value, $('#mute').checked ? 1 : 0,
   state.trim.a.toFixed(2), state.trim.b.toFixed(2), state.engine].join('|');
-const fullKey = (key) => key === 'custom'
-  ? settingsKey() + '|' + state.custom.codec + '|' + state.custom.kbps
-  : settingsKey() + '|' + (variant(key)?.codec || '');
+const fullKey = (key) => {
+  if (key !== 'custom') return settingsKey() + '|' + (variant(key)?.codec || '');
+  const c = state.custom;
+  const val = c.mode === 'quality' ? c.q : (c.mode === 'size' ? c.targetMB : c.kbps);
+  return settingsKey() + '|' + (state.engine === 'ffmpeg' ? 'avc' : c.codec) + '|' + c.mode + '|' + val;
+};
 const trimLen = () => state.trim.b - state.trim.a;
 const isFullRange = () => state.trim.a <= 0.01 && state.trim.b >= state.info.dur - 0.01;
 function curRes(key) { const r = state.res[key]; return r && r.skey === fullKey(key) ? r : null; }
@@ -399,17 +470,38 @@ function curEst(key) { const e = state.est[key]; return e && e.skey === fullKey(
 
 /* ---------- engine: Mediabunny + WebCodecs ---------- */
 async function mbConvert(v, { start, end, onProgress, job }) {
-  const { Input, BlobSource, ALL_FORMATS, Output, BufferTarget, Mp4OutputFormat, WebMOutputFormat, Conversion, Quality } = MB;
-  const d = outDims(v), fps = outFps(), cont = container(v.codec);
+  const { Output, BufferTarget, Mp4OutputFormat, WebMOutputFormat, Conversion, Quality } = MB;
+  const d = outDims(v), fps = outFps(v), cont = container(v.codec);
   const output = new Output({
     format: cont === 'webm' ? new WebMOutputFormat() : new Mp4OutputFormat({ fastStart: 'in-memory' }),
     target: new BufferTarget(),
   });
-  const quality = new Quality({ bitrate: targetBps(v) });
-  const audio = $('#mute').checked ? { discard: true } : (v.aq ? { quality: new Quality(v.aq) } : {});
+  const fbBps = targetBps(v);
+  const qp = v.mode === 'quality' ? quantizerOf(v.codec, v.q) : null;
+  const quality = qp != null
+    ? new Quality({ quantizer: qp, bitrate: fbBps, bitrateMode: 'variable' })
+    : new Quality({ bitrate: fbBps, bitrateMode: 'variable' });
+  let audio;
+  if ($('#mute').checked || !state.info.acodec) {
+    audio = { discard: true };
+  } else {
+    const aBps = audioTargetBps(v);
+    const canCopy = (cont === 'mp4' ? state.info.acodec === 'aac' : state.info.acodec === 'opus')
+      && isFinite(state.info.abps) && state.info.abps > 0 && state.info.abps <= aBps * 1.15
+      && (!state.info.ach || state.info.ach <= 2);
+    audio = canCopy ? {} : {
+      quality: new Quality({ bitrate: aBps }),
+      numberOfChannels: Math.min(2, state.info.ach || 2),
+      forceTranscode: true,
+    };
+  }
   const conv = await Conversion.init({
     input: state.input, output, tracks: 'primary',
-    video: { codec: v.codec, width: d.w, height: d.h, fit: 'fill', quality, forceTranscode: true, ...(fps ? { frameRate: fps } : {}) },
+    video: {
+      codec: v.codec, width: d.w, height: d.h, fit: 'fill', quality,
+      keyFrameInterval: v.kf || 6, forceTranscode: true,
+      ...(fps ? { frameRate: fps } : {}),
+    },
     audio, trim: { start, end }, showWarnings: false,
   });
   const dropped = conv.discardedTracks.filter((t) => t.reason !== 'discarded_by_user');
@@ -458,14 +550,18 @@ async function ffConvert(v, { start, end, onProgress, job, onStatus }) {
     await f.writeFile('in' + ext, new Uint8Array(await state.file.arrayBuffer()));
     ffInputName = 'in' + ext;
   }
-  const d = outDims(v), fps = outFps();
+  const d = outDims(v), fps = outFps(v);
   const args = ['-ss', String(start), '-t', String(end - start), '-i', ffInputName,
-    '-vf', 'scale=' + d.w + ':' + d.h + (fps ? ',fps=' + fps : ''),
-    '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'];
-  if (v.kbps) args.push('-b:v', v.kbps + 'k', '-maxrate', Math.round(v.kbps * 1.5) + 'k', '-bufsize', v.kbps * 2 + 'k');
-  else args.push('-crf', String(v.crf));
-  if ($('#mute').checked) args.push('-an');
-  else args.push('-c:a', 'aac', '-b:a', v.aq ? '64k' : '128k');
+    '-vf', 'scale=' + d.w + ':' + d.h + ':flags=lanczos' + (fps ? ',fps=' + fps : ''),
+    '-c:v', 'libx264', '-preset', 'fast', '-pix_fmt', 'yuv420p'];
+  if (v.mode === 'bitrate' || v.mode === 'size') {
+    const kbps = Math.round(targetBps(v) / 1000);
+    args.push('-b:v', kbps + 'k', '-maxrate', Math.round(kbps * 1.4) + 'k', '-bufsize', kbps * 2 + 'k');
+  } else {
+    args.push('-crf', String(v.crf ?? crfOf(v.q)));
+  }
+  if ($('#mute').checked || !state.info.acodec) args.push('-an');
+  else args.push('-c:a', 'aac', '-ac', String(Math.min(2, state.info.ach || 2)), '-b:a', Math.round(audioTargetBps(v) / 1000) + 'k');
   args.push('-movflags', '+faststart', '-y', 'out.mp4');
   const onP = ({ progress }) => onProgress && onProgress(Math.min(1, Math.max(0, progress)));
   f.on('progress', onP);
@@ -502,28 +598,37 @@ async function openFile(file) {
     const vt = await input.getPrimaryVideoTrack();
     if (!vt) throw new Error('no video track found');
     const at = await input.getPrimaryAudioTrack();
-    const [dur, stats, canDecode] = await Promise.all([input.computeDuration(), vt.computePacketStats(150), vt.canDecode()]);
+    const [dur, stats, astats, canDecode] = await Promise.all([
+      input.computeDuration(),
+      vt.computePacketStats(150),
+      at ? at.computePacketStats(150).catch(() => null) : Promise.resolve(null),
+      vt.canDecode(),
+    ]);
     if (myGen !== state.gen) return;
     state.input = input;
     state.info = {
       w: vt.displayWidth, h: vt.displayHeight, fps: stats.averagePacketRate, dur,
-      vcodec: vt.codec, acodec: at ? at.codec : null, vbps: stats.averageBitrate, size: file.size,
+      vcodec: vt.codec, acodec: at ? at.codec : null, vbps: stats.averageBitrate,
+      abps: astats ? astats.averageBitrate : NaN, ach: at ? at.numberOfChannels : 0, size: file.size,
     };
     // pick the engine: WebCodecs when it can decode this file and encode something, else ffmpeg.wasm
     let codecs = [];
-    if (!forceFF && canDecode && typeof VideoEncoder === 'function') {
+    if (canDecode && typeof VideoEncoder === 'function') {
       const d = { width: even(Math.min(vt.displayWidth, 3840)), height: even(Math.min(vt.displayHeight, 3840)) };
       codecs = await MB.getEncodableVideoCodecs(CODEC_ORDER, d).catch(() => []);
       if (!codecs.length) codecs = await MB.getEncodableVideoCodecs(CODEC_ORDER, { width: 1280, height: 720 }).catch(() => []);
     }
+    state.webcodecsOk = codecs.length > 0;
     state.codecs = codecs.length ? CODEC_ORDER.filter((c) => codecs.includes(c)) : ['avc'];
-    state.engine = codecs.length ? 'webcodecs' : 'ffmpeg';
+    state.engine = (!forceFF && state.webcodecsOk) ? 'webcodecs' : 'ffmpeg';
     if (!state.codecs.includes(state.custom.codec)) state.custom.codec = state.codecs[0];
     if (state.engine === 'ffmpeg' && !forceFF) toast(canDecode ? 'No WebCodecs encoder here — using ffmpeg.wasm (slower)' : "This browser can't decode " + (vt.codec || 'this codec') + ' — using ffmpeg.wasm (slower)', 4000);
     if (file.size > 1.5 * 1073741824) toast('Large file: the output is held in memory until you download it', 4000);
-    // default custom bitrate: half the source bitrate
+    // sensible defaults for custom sliders
     const srcK = state.info.vbps / 1000;
     state.custom.kbps = isFinite(srcK) && srcK > 0 ? kbpsOf(tOfKbps(Math.max(100, Math.min(20000, srcK / 2)))) : 1500;
+    const srcMB = file.size / 1048576;
+    state.custom.targetMB = Math.max(0.5, Math.round(Math.min(srcMB * 0.5, 25) * 10) / 10);
     state.trim = { a: 0, b: dur };
     setupTrim();
     renderAll();
@@ -536,22 +641,34 @@ async function openFile(file) {
 }
 
 /* ---------- size estimates from samples ---------- */
-// short videos (≤ 8 s) are encoded whole, so the "estimate" is the real size;
-// longer ones get two 2-second samples at 30% and 70%, scaled to the trimmed length
+// short videos (≤ 8 s) are encoded whole and cached directly as the finished result;
+// longer ones get two 3-second samples at 25% and 75%, scaled to the trimmed length
 async function estimate(key, gen) {
   const v = variant(key), skey = fullKey(key);
+  if (!v) return;
   state.est[key] = { skey, run: true }; renderList();
   const { a, b } = state.trim, L = b - a;
-  const clips = L <= 8 ? [[a, b]] : [0.3, 0.7].map((p) => [a + L * p - 1, a + L * p + 1]);
-  let bytes = 0, secs = 0;
+  const clips = L <= 8 ? [[a, b]] : [0.25, 0.75].map((p) => {
+    const mid = a + L * p;
+    return [Math.max(a, mid - 1.5), Math.min(b, mid + 1.5)];
+  });
+  let bytes = 0, secs = 0, lastBlob = null;
+  const t0 = performance.now();
   try {
     for (const [s, e] of clips) {
       const job = { cancel: null, canceled: false }; state.estJob = job;
       const { blob } = await mbConvert(v, { start: s, end: e, job });
       if (gen !== state.gen) return;
-      bytes += blob.size; secs += e - s;
+      bytes += blob.size; secs += e - s; lastBlob = blob;
     }
-    state.est[key] = { skey, bytes: Math.round(bytes / secs * L), exact: clips.length === 1 };
+    if (clips.length === 1 && lastBlob) {
+      const old = state.res[key]; if (old) URL.revokeObjectURL(old.url);
+      state.res[key] = { blob: lastBlob, url: URL.createObjectURL(lastBlob), skey, trimA: a, ms: performance.now() - t0 };
+      state.est[key] = { skey, bytes: lastBlob.size, exact: true };
+      if (state.sel === key) updatePreview();
+    } else {
+      state.est[key] = { skey, bytes: Math.round(bytes / secs * L), exact: false };
+    }
   } catch (e) {
     if (gen !== state.gen) return;
     state.est[key] = { skey, err: e.message };
@@ -562,7 +679,7 @@ async function runEstimates() {
   if (state.engine !== 'webcodecs' || !state.info) return;
   const gen = ++state.gen;
   await sleep(30);
-  const keys = [state.sel, ...PRESETS.map((p) => p.k), 'custom'].filter((k, i, arr) => k !== 'orig' && arr.indexOf(k) === i);
+  const keys = [state.sel, ...allKeys()].filter((k, i, arr) => k !== 'orig' && arr.indexOf(k) === i);
   for (const k of keys) {
     if (gen !== state.gen) return;
     if (state.job) return; // a full encode is running; estimates resume when it ends
@@ -648,10 +765,14 @@ function rowHtml(key, label, set, best) {
     '<div class="bar"><i style="width:' + (bar * 100).toFixed(1) + '%"></i></div></div>';
 }
 function setText(v, full) {
-  const d = outDims(v), fps = outFps();
+  const d = outDims(v), fps = outFps(v);
   const parts = [Math.min(d.w, d.h) + 'p'];
   if (fps) parts.push(fps + 'fps');
-  parts.push(state.engine === 'ffmpeg' && !v.kbps ? 'crf ' + v.crf : fmtRate(targetBps(v)));
+  if (v.mode === 'size') parts.push('~' + v.targetMB + ' MB');
+  else if (v.mode === 'bitrate') parts.push(fmtRate(targetBps(v)));
+  else if (state.engine === 'ffmpeg') parts.push('CRF ' + (v.crf ?? crfOf(v.q)));
+  else parts.push('Q ' + Math.round(v.q * 100));
+  if (container(v.codec) === 'webm') parts.push('WebM');
   if (v.k === 'custom' || full) parts.unshift(CODEC_NAME[v.codec] || v.codec);
   if (full) parts[1] = d.w + '×' + d.h;
   return parts.join(' · ');
@@ -660,20 +781,46 @@ function renderList() {
   const I = state.info; if (!I) return;
   const info = [I.w + '×' + I.h, I.fps ? (Math.round(I.fps * 100) / 100) + ' fps' : null, fmtTime(I.dur),
     [I.vcodec, I.acodec].filter(Boolean).join(' + '), isFinite(I.vbps) ? fmtRate(I.vbps) : null].filter(Boolean).join(' · ');
-  const eng = state.engine === 'ffmpeg'
-    ? 'Engine: ffmpeg.wasm (software, slow)' + (forceFF ? ' · forced by ?engine=ffmpeg' : '')
-    : 'Engine: WebCodecs · encoders here: ' + state.codecs.map((c) => CODEC_NAME[c]).join(', ');
-  let h = '<div class="meta"><div class="name">' + esc(state.file.name) + '</div><div class="info num">' + esc(info) + '</div><div class="eng">' + eng + '</div></div>';
+  const engLabel = state.engine === 'ffmpeg'
+    ? 'Engine: ffmpeg.wasm (x264 CRF · slower, best H.264)'
+    : 'Engine: WebCodecs (fast · ' + state.codecs.map((c) => CODEC_NAME[c]).join(', ') + ')';
+  const engBtn = state.engine === 'webcodecs'
+    ? '<button id="engBtn" title="Use libx264 CRF in ffmpeg.wasm for maximum H.264 compression efficiency">Use x264</button>'
+    : (state.webcodecsOk ? '<button id="engBtn" title="Switch back to fast hardware/browser WebCodecs">Use WebCodecs</button>' : '');
+  let h = '<div class="meta"><div class="name">' + esc(state.file.name) + '</div><div class="info num">' + esc(info) + '</div><div class="eng"><span>' + engLabel + '</span>' + engBtn + '</div></div>';
   h += '<div class="group">Source</div>' + rowHtml('orig', 'Original', esc((I.vcodec || '?') + ' · ' + I.w + '×' + I.h));
-  h += '<div class="group">Presets · ' + (state.engine === 'ffmpeg' ? 'H.264 / AAC in MP4' : CODEC_NAME[variant('medium').codec] + ' · ' + (isFullRange() ? 'sizes' : 'sizes of trimmed clip') + ' estimated from samples') + '</div>';
+  h += '<div class="group">Standard · ' + (state.engine === 'ffmpeg' ? 'H.264 / AAC in MP4 (x264 CRF)' : CODEC_NAME[variant('medium').codec] + ' · ' + (isFullRange() ? 'sizes' : 'trimmed sizes') + ' estimated') + '</div>';
   for (const p of PRESETS) h += rowHtml(p.k, p.name, esc(setText(variant(p.k))), p.rec);
+  const modern = modernPresets();
+  if (modern.length) {
+    h += '<div class="group">High-efficiency · smaller modern codecs</div>';
+    for (const p of modern) h += rowHtml(p.k, p.name, esc(setText(variant(p.k))));
+  }
   $('#listMain').innerHTML = h;
   $('#customRow').innerHTML = rowHtml('custom', 'Custom', esc(setText(variant('custom'))));
 }
 function renderCustom() {
-  $('#ccodec').innerHTML = state.codecs.map((c) => '<button data-c="' + c + '"' + (c === state.custom.codec ? ' class="on"' : '') + '>' + CODEC_NAME[c] + '</button>').join('');
-  $('#cval').value = tOfKbps(state.custom.kbps);
-  $('#cvalT').textContent = fmtRate(state.custom.kbps * 1000);
+  const codecs = state.engine === 'ffmpeg' ? ['avc'] : state.codecs;
+  const activeCodec = state.engine === 'ffmpeg' ? 'avc' : state.custom.codec;
+  $('#ccodec').innerHTML = codecs.map((c) => '<button data-c="' + c + '"' + (c === activeCodec ? ' class="on"' : '') + '>' + CODEC_NAME[c] + '</button>').join('');
+  for (const b of document.querySelectorAll('#cmode button')) b.classList.toggle('on', b.dataset.m === state.custom.mode);
+  const sl = $('#cval'), lbl = $('#cvalLbl'), valT = $('#cvalT');
+  if (state.custom.mode === 'quality') {
+    lbl.textContent = 'Quality';
+    sl.min = 0; sl.max = 100; sl.step = 1; sl.value = state.custom.q;
+    valT.textContent = state.engine === 'ffmpeg' ? 'CRF ' + crfOf(state.custom.q / 100) : state.custom.q + '%';
+  } else if (state.custom.mode === 'size') {
+    const maxMB = state.info ? Math.max(2, Math.ceil((state.info.size / 1048576) * 1.1)) : 100;
+    lbl.textContent = 'Target';
+    sl.min = 0.5; sl.max = maxMB; sl.step = maxMB > 20 ? 0.5 : 0.1;
+    state.custom.targetMB = Math.min(maxMB, Math.max(0.5, state.custom.targetMB));
+    sl.value = state.custom.targetMB;
+    valT.textContent = state.custom.targetMB.toFixed(state.custom.targetMB < 10 ? 1 : 0) + ' MB';
+  } else {
+    lbl.textContent = 'Bitrate';
+    sl.min = 0; sl.max = 1000; sl.step = 1; sl.value = tOfKbps(state.custom.kbps);
+    valT.textContent = fmtRate(state.custom.kbps * 1000);
+  }
 }
 function updatePreview() {
   if (!state.info) return;
@@ -777,7 +924,9 @@ function download(key = state.sel) {
   const r = curRes(key); if (!r) { toast('Compress it first (Enter)'); return; }
   const v = variant(key), d = outDims(v);
   const base = state.file.name.replace(/\.[^.]+$/, '');
-  const tag = v.k === 'custom' ? v.codec + '-' + Math.round(v.kbps) + 'k' : v.k;
+  const tag = v.k === 'custom'
+    ? v.codec + '-' + (v.mode === 'quality' ? 'q' + Math.round(v.q * 100) : v.mode === 'size' ? v.targetMB + 'mb' : Math.round(v.kbps) + 'k')
+    : v.k;
   const ext = r.blob.type === 'video/webm' ? 'webm' : 'mp4';
   saveAs(r.blob, base + '.' + d.h + 'p.' + tag + (isFullRange() ? '' : '.trim') + '.' + ext);
 }
@@ -810,16 +959,44 @@ fileInput.onchange = () => { openFile(fileInput.files[0]); fileInput.value = '';
 $('#list').addEventListener('click', (e) => {
   const dl = e.target.closest('[data-dl]');
   if (dl) { download(dl.dataset.dl); return; }
+  if (e.target.closest('#engBtn')) {
+    if (state.job) { toast('Cancel the running encode first'); return; }
+    state.engine = state.engine === 'webcodecs' ? 'ffmpeg' : 'webcodecs';
+    if (!allKeys().includes(state.sel)) state.sel = 'medium';
+    stopEstimates(); renderAll(); runEstimates();
+    return;
+  }
   const c = e.target.closest('#ccodec button');
-  if (c) { state.custom.codec = c.dataset.c; renderCustom(); select('custom'); return; }
+  if (c) {
+    state.custom.codec = c.dataset.c;
+    renderCustom(); state.sel = 'custom'; renderList(); updatePreview();
+    if (!state.job) { stopEstimates(); runEstimates(); }
+    return;
+  }
+  const m = e.target.closest('#cmode button');
+  if (m) {
+    state.custom.mode = m.dataset.m;
+    renderCustom(); select('custom');
+    if (!state.job) { stopEstimates(); runEstimates(); }
+    return;
+  }
   const row = e.target.closest('.row');
   if (row) select(row.dataset.k);
 });
 $('#list').addEventListener('dblclick', (e) => { const row = e.target.closest('.row'); if (row && row.dataset.k !== 'orig') compress(row.dataset.k); });
 let cvalT;
 $('#cval').addEventListener('input', (e) => {
-  state.custom.kbps = kbpsOf(+e.target.value);
-  $('#cvalT').textContent = fmtRate(state.custom.kbps * 1000);
+  const val = +e.target.value;
+  if (state.custom.mode === 'quality') {
+    state.custom.q = val;
+    $('#cvalT').textContent = state.engine === 'ffmpeg' ? 'CRF ' + crfOf(val / 100) : val + '%';
+  } else if (state.custom.mode === 'size') {
+    state.custom.targetMB = Math.round(val * 10) / 10;
+    $('#cvalT').textContent = state.custom.targetMB.toFixed(state.custom.targetMB < 10 ? 1 : 0) + ' MB';
+  } else {
+    state.custom.kbps = kbpsOf(val);
+    $('#cvalT').textContent = fmtRate(state.custom.kbps * 1000);
+  }
   state.sel = 'custom'; renderList(); updatePreview();
   clearTimeout(cvalT); cvalT = setTimeout(() => { if (!state.job) { stopEstimates(); runEstimates(); } }, 400);
 });
@@ -851,7 +1028,7 @@ cmp.addEventListener('pointercancel', () => setCompare(false));
 document.addEventListener('keydown', (e) => {
   if (!state.info || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.target.matches('select, input[type=checkbox]') && e.key !== ' ') return;
-  const keys = ['orig', ...PRESETS.map((v) => v.k), 'custom'];
+  const keys = allKeys();
   const vis = $('#vOrig').hidden ? $('#vOut') : $('#vOrig');
   if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.target.matches('input[type=range]')) {
     e.preventDefault();
